@@ -1,0 +1,225 @@
+import pandas as pd
+
+input_file = "BBBP.csv"
+data = pd.read_csv(input_file)
+
+smi_data = data[['smiles', 'name']]
+
+output_file = "BBBP.smi"  # Specify the output file name
+smi_data.to_csv(output_file, sep=' ', index=False, header=False)
+
+print(f"SMILES file saved as {output_file}")
+
+
+
+# SANITIZE MOLECULES
+from rdkit import Chem
+from rdkit import RDLogger
+
+input_file = "BBBP.smi"
+output_file = "BBBP_sanitized.smi"
+
+with open(input_file, 'r') as infile, open(output_file, 'w') as outfile:
+    for line in infile:
+        try:
+            smiles, name = line.strip().split(maxsplit=1)
+        except ValueError:
+            continue
+        
+        try:
+            mol = Chem.MolFromSmiles(smiles)
+            if mol:
+                sanitized_smiles = Chem.MolToSmiles(mol)
+                outfile.write(f"{sanitized_smiles} {name}\n")
+        except Exception as e:
+            continue
+
+print(f"Sanitized SMILES saved to {output_file}")
+
+
+
+
+import pandas as pd
+from rdkit import Chem
+
+original_csv = "BBBP.csv"
+sanitized_smi = "BBBP_sanitized.smi"
+output_csv = "BBBP_valid.csv"
+
+original_data = pd.read_csv(original_csv)
+
+sanitized_smiles_map = {}
+with open(sanitized_smi, 'r') as infile:
+    for line in infile:
+        sanitized_smiles, name = line.strip().split(maxsplit=1)
+        sanitized_smiles_map[sanitized_smiles] = name
+
+def canonicalize_smiles(smiles):
+    try:
+        mol = Chem.MolFromSmiles(smiles)
+        return Chem.MolToSmiles(mol) if mol else None
+    except:
+        return None
+
+original_data['canonical_smiles'] = original_data['smiles'].apply(canonicalize_smiles)
+
+valid_smiles_set = set(sanitized_smiles_map.keys())
+filtered_data = original_data[original_data['canonical_smiles'].isin(valid_smiles_set)]
+
+filtered_data = filtered_data.drop(columns=['canonical_smiles'])
+filtered_data.to_csv(output_csv, index=False)
+
+print(f"Filtered CSV saved as {output_csv}")
+
+
+
+
+!pip install scikit-learn
+
+
+
+
+#CREATE PREDICTION MODEL
+import pandas as pd
+import numpy as np
+from rdkit import Chem
+from rdkit.ML.Descriptors import MoleculeDescriptors
+from rdkit.Chem import Descriptors
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import GridSearchCV, train_test_split
+from sklearn.metrics import accuracy_score, f1_score, roc_auc_score, classification_report
+from sklearn.metrics import r2_score, mean_squared_error
+from sklearn.metrics import matthews_corrcoef, make_scorer
+from sklearn.preprocessing import MinMaxScaler
+import joblib
+
+file_path = "BBBP_valid.csv"
+data = pd.read_csv(file_path)
+
+descriptor_names = [desc[0] for desc in Descriptors.descList]
+
+def calculate_descriptors(smiles):
+    try:
+        mol = Chem.MolFromSmiles(smiles)
+        if mol:
+            calculator = MoleculeDescriptors.MolecularDescriptorCalculator(descriptor_names)
+            return list(map(float, calculator.CalcDescriptors(mol)))
+    except Exception as e:
+        print(f"Error calculating descriptors for SMILES {smiles}: {e}")
+    return [None] * len(descriptor_names)
+
+print("Calculating descriptors for all SMILES...")
+data['descriptors'] = data['smiles'].apply(calculate_descriptors)
+
+descriptor_df = pd.DataFrame(data['descriptors'].tolist(), columns=descriptor_names)
+data = pd.concat([data.reset_index(drop=True), descriptor_df.reset_index(drop=True)], axis=1)
+
+data = data.replace([np.inf, -np.inf], np.nan).dropna()
+print(f"Dataset shape after handling missing values: {data.shape}")
+
+X = data[descriptor_names]
+y = data['p_np']
+
+scaler = MinMaxScaler()
+X_scaled = scaler.fit_transform(X)
+
+X_train, X_test, y_train, y_test = train_test_split(X_scaled, y, test_size=0.2, random_state=42)
+
+param_grid = {
+    'n_estimators': [50, 100, 150],
+    'max_depth': [5, 10, 20],
+}
+
+mcc_scorer = make_scorer(matthews_corrcoef)
+
+print("Training Random Forest Classifier with GridSearchCV (MCC)...")
+rf = RandomForestClassifier(random_state=42)
+grid_search = GridSearchCV(estimator=rf, param_grid=param_grid, cv=5, scoring=mcc_scorer, verbose=1, n_jobs=-1)
+grid_search.fit(X_train, y_train)
+
+print("\nBest Parameters Found:", grid_search.best_params_)
+best_model = grid_search.best_estimator_
+
+y_pred = best_model.predict(X_test)
+
+mcc = matthews_corrcoef(y_test, y_pred)
+r2 = r2_score(y_test, y_pred)
+mse = mean_squared_error(y_test, y_pred)
+accuracy = accuracy_score(y_test, y_pred)
+f1 = f1_score(y_test, y_pred)
+roc_auc = roc_auc_score(y_test, y_pred)
+
+print(f"\nModel Evaluation Metrics:")
+print(f"\nMatthews Correlation Coefficient (MCC): {mcc}")
+print(f"Accuracy: {accuracy}")
+print(f"F1-Score: {f1}")
+print(f"ROC-AUC: {roc_auc}")
+print(f"R²: {r2}")
+print(f"MSE: {mse}")
+print("\nClassification Report:")
+print(classification_report(y_test, y_pred))
+
+joblib.dump(best_model, 'best_bbbp_model_mcc.pkl')
+joblib.dump(scaler, 'scaler_bbbp_mcc.pkl')
+print("Best model and scaler saved as 'best_bbbp_model_mcc.pkl' and 'scaler_bbbp_mcc.pkl'.")
+
+
+
+#TEST CHOSEN MOLECULES
+import pandas as pd
+import numpy as np
+from rdkit import Chem
+from rdkit.ML.Descriptors import MoleculeDescriptors
+from rdkit.Chem import Descriptors
+import joblib
+
+file_path = "final_chosen_smiles.txt"  # Update to the correct file path
+with open(file_path, "r") as file:
+    smiles_list = [line.strip() for line in file.readlines()]
+
+descriptor_names = [desc[0] for desc in Descriptors.descList]
+
+def calculate_descriptors(smiles):
+    try:
+        mol = Chem.MolFromSmiles(smiles)
+        if mol:
+            calculator = MoleculeDescriptors.MolecularDescriptorCalculator(descriptor_names)
+            return list(map(float, calculator.CalcDescriptors(mol)))
+    except Exception as e:
+        print(f"Error calculating descriptors for SMILES {smiles}: {e}")
+    return [None] * len(descriptor_names)
+print("Calculating descriptors for input SMILES...")
+descriptors = [calculate_descriptors(smiles) for smiles in smiles_list]
+descriptor_df = pd.DataFrame(descriptors, columns=descriptor_names)
+
+descriptor_df = descriptor_df.replace([np.inf, -np.inf], np.nan).dropna()
+
+if descriptor_df.shape[0] != len(smiles_list):
+    print("Warning: Some SMILES were invalid and excluded.")
+
+model = joblib.load("best_bbbp_model_mcc.pkl")
+scaler = joblib.load("scaler_bbbp_mcc.pkl")
+
+X = scaler.transform(descriptor_df)
+
+predictions = model.predict(X)
+probabilities = model.predict_proba(X)[:, 1]
+
+def map_prediction(prob):
+    if prob < 0.3:
+        return -1
+    elif prob <= 0.7:
+        return 0
+    else:
+        return 1
+
+mapped_predictions = [map_prediction(prob) for prob in probabilities]
+
+results = pd.DataFrame({
+    "SMILES": smiles_list[:len(X)],
+    "Probability": probabilities,
+    "Category": mapped_predictions  # -1, 0, or +1
+})
+
+results.to_csv("final_predictions_mcc.csv", index=False)
+print("Predictions saved to 'final_predictions_mcc.csv'.")
