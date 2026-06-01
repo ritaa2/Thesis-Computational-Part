@@ -1,0 +1,225 @@
+import os
+import numpy as np
+import pandas as pd
+import rdkit
+from rdkit import Chem
+
+def load_smi_file(file_path):
+    smiles_list = []
+    
+    with open(file_path, 'r') as f:
+        next(f)
+        for line in f:
+            smiles = line.strip().split()[0]
+            smiles_list.append(smiles)
+    
+    smiles_df = pd.DataFrame(smiles_list, columns=["SMILES"])
+    return smiles_df
+
+def sanitize_smiles(smiles_df):
+    valid_smiles = []
+    invalid_smiles = []
+    
+    for smi in smiles_df["SMILES"]:
+        try:
+            mol = Chem.MolFromSmiles(smi)
+            if mol:
+                valid_smiles.append(smi)
+            else:
+                invalid_smiles.append(smi)
+                print(f"Invalid SMILES: {smi}")
+        except Exception as e:
+            invalid_smiles.append(smi)
+            print(f"Error processing SMILES '{smi}': {e}")
+    
+    return pd.DataFrame(valid_smiles, columns=["Valid_SMILES"]), pd.DataFrame(invalid_smiles, columns=["Invalid_SMILES"])
+
+def save_valid_smiles(valid_smiles_df, output_file):
+    valid_smiles_df.to_csv(output_file, index=False, header=False)
+    print(f"Valid SMILES saved to {output_file}")
+
+concatenated_smiles_file = "C:/Users/utilizador/Downloads/concatenated_smiles.smi"
+
+smiles_df = load_smi_file(concatenated_smiles_file)
+
+valid_smiles_df, invalid_smiles_df = sanitize_smiles(smiles_df)
+
+output_file = "valid_smiles.txt"
+save_valid_smiles(valid_smiles_df, output_file)
+
+valid_smiles_count = valid_smiles_df.shape[0]
+invalid_smiles_count = invalid_smiles_df.shape[0]
+
+print(f"Valid SMILES: {valid_smiles_count}")
+print(f"Invalid SMILES: {invalid_smiles_count}")
+
+valid_smiles_df.head()
+invalid_smiles_df.head()
+
+
+#FILTER MICHAEL ACCEPTORS
+michael_acceptor_smarts_list = [
+    Chem.MolFromSmarts("C=CC=O"),               # α,β-unsaturated carbonyls
+    Chem.MolFromSmarts("C=CC(=O)[OH,NH,O]"),    # α,β-unsaturated acids/amides/esters
+    Chem.MolFromSmarts("C=CC#N"),               # α,β-unsaturated nitriles
+    Chem.MolFromSmarts("C=CC[N+](=O)[O-]"),     # α,β-unsaturated nitro compounds
+    Chem.MolFromSmarts("C=CCS(=O)(=O)")         # α,β-unsaturated sulfonyl compounds
+]
+
+def load_smiles_from_file(file_path):
+    with open(file_path, 'r') as f:
+        smiles_list = [line.strip() for line in f.readlines()]
+    return smiles_list
+
+def find_michael_acceptors(smiles_list, smarts_list):
+    michael_acceptors = []
+    
+    for smi in smiles_list:
+        mol = Chem.MolFromSmiles(smi)
+        if mol:
+            for pattern in smarts_list:
+                if mol.HasSubstructMatch(pattern):
+                    michael_acceptors.append(smi)
+                    break
+    
+    return michael_acceptors
+
+valid_smiles_file = "valid_smiles.txt"
+
+valid_smiles = load_smiles_from_file(valid_smiles_file)
+
+michael_acceptors = find_michael_acceptors(valid_smiles, michael_acceptor_smarts_list)
+
+michael_acceptors_file = "michael_acceptors.txt"
+with open(michael_acceptors_file, 'w') as f:
+    for acceptor in michael_acceptors:
+        f.write(f"{acceptor}\n")
+
+print(f"Found {len(michael_acceptors)} Michael acceptors. Saved to {michael_acceptors_file}.")
+
+
+
+#GENERATE FINGERPRINTS
+from rdkit.Chem import AllChem
+import pickle
+
+with open('michael_acceptors.txt', 'r') as f:
+    smiles_list = [line.strip() for line in f.readlines()]
+
+morgan_gen = AllChem.GetMorganGenerator(radius=2, fpSize=2024)
+
+fingerprints = []
+for smiles in smiles_list:
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is not None:
+        fp = morgan_gen.GetFingerprint(mol)
+        fingerprints.append(fp)
+    else:
+        fingerprints.append(None)
+
+
+
+#CALCULATE TANIMOTO SIMILARITIES
+from rdkit import DataStructs
+from rdkit.Chem.rdFingerprintGenerator import GetMorganGenerator
+import pandas as pd
+import csv
+
+with open('JNSY1.txt', 'r') as ref_file:
+    reference_smiles = ref_file.readline().strip()
+
+reference_mol = Chem.MolFromSmiles(reference_smiles)
+
+morgan_gen = GetMorganGenerator(radius=2, fpSize=2024)
+
+reference_fp = morgan_gen.GetFingerprint(reference_mol)
+
+results = []
+
+for i, smiles in enumerate(smiles_list):
+    mol = Chem.MolFromSmiles(smiles)
+    if mol:
+        fp = morgan_gen.GetFingerprint(mol)
+        similarity = DataStructs.TanimotoSimilarity(reference_fp, fp)
+        results.append((smiles_list[i], similarity))
+
+results_df = pd.DataFrame(results, columns=['SMILES', 'Tanimoto_Similarity'])
+
+sorted_results_df = results_df.sort_values(by='Tanimoto_Similarity', ascending=False)
+
+output_file = 'sorted_reference_tanimoto_similarity.csv'
+
+sorted_results_df.to_csv(output_file, index=False)
+
+print(f"Sorted Tanimoto similarity results saved to {output_file}")
+
+
+
+#FIND TOP 100 SIMILAR MOLECULES
+import sklearn
+top_100_similar_smiles = sorted_results_df.head(100)
+
+top_100_file = 'top_100_similar_smiles.txt'
+with open(top_100_file, 'w') as f:
+    for smiles in top_100_similar_smiles['SMILES']:
+        f.write(f"{smiles}\n")
+
+print(f"Top 100 similar SMILES saved to {top_100_file}.")
+
+top_100_smiles_file = "top_100_similar_smiles.txt"
+
+def load_smiles(file_path):
+    with open(file_path, 'r') as f:
+        smiles_list = [line.strip() for line in f.readlines()]
+    return smiles_list
+
+top_100_smiles = load_smiles(top_100_smiles_file)
+
+
+
+#CREATE CLUSTERS AND CHOOSE 1 MOLECULE FROM EACH CLUSTER
+from rdkit.Chem import MACCSkeys
+from sklearn.cluster import KMeans
+from scipy.spatial.distance import cdist
+
+maccs_fingerprints = []
+valid_smiles = []
+
+for smiles in top_100_smiles:
+    mol = Chem.MolFromSmiles(smiles)
+    if mol:
+        fp = MACCSkeys.GenMACCSKeys(mol)
+        maccs_fingerprints.append(np.array(fp))
+        valid_smiles.append(smiles)  # Keep track of valid SMILES
+    else:
+        print(f"Invalid SMILES: {smiles}")
+
+maccs_fingerprints = np.array(maccs_fingerprints)
+
+n_clusters = 10
+kmeans = KMeans(n_clusters=n_clusters, random_state=42)
+kmeans.fit(maccs_fingerprints)
+cluster_labels = kmeans.labels_
+
+centroids = kmeans.cluster_centers_
+
+closest_smiles = {}
+
+for cluster in range(n_clusters):
+    cluster_indices = np.where(cluster_labels == cluster)[0]
+    cluster_fps = maccs_fingerprints[cluster_indices]
+    distances = cdist(cluster_fps, [centroids[cluster]], metric='euclidean')
+    closest_idx = cluster_indices[np.argmin(distances)]
+    closest_smiles[cluster] = valid_smiles[closest_idx]
+
+for cluster, smi in closest_smiles.items():
+    print(f"Cluster {cluster + 1}: Closest SMILE = {smi}")
+
+output_file = "final_chosen_smiles.txt"
+with open(output_file, 'w') as f:
+    for smi in closest_smiles.values():
+        f.write(f"{smi}\n")
+
+print(f"Closest SMILES saved to {output_file}")
+
+
