@@ -5,7 +5,7 @@ data = pd.read_csv(input_file)
 
 smi_data = data[['smiles', 'name']]
 
-output_file = "BBBP.smi"  # Specify the output file name
+output_file = "BBBP.smi"
 smi_data.to_csv(output_file, sep=' ', index=False, header=False)
 
 print(f"SMILES file saved as {output_file}")
@@ -173,7 +173,7 @@ from rdkit.ML.Descriptors import MoleculeDescriptors
 from rdkit.Chem import Descriptors
 import joblib
 
-file_path = "final_chosen_smiles.txt"  # Update to the correct file path
+file_path = "final_chosen_smiles.txt"
 with open(file_path, "r") as file:
     smiles_list = [line.strip() for line in file.readlines()]
 
